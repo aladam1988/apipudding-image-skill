@@ -2,7 +2,7 @@
 name: apipudding-image
 description: Generate images via apipudding API (Nano Banana models). Use when asked to create infographics, charts, information graphics, diagrams, or any visual content. Supports a wide range of visual styles from cartoon to realistic. Trigger phrases: "generate image", "create infographic", "make a chart", "draw a diagram", "generate a picture", "信息图", "生成图片", "画一个", "帮我画".
 metadata:
-  version: "1.0"
+  version: "1.1"
 ---
 
 # apipudding-image
@@ -11,159 +11,133 @@ Generate images using apipudding.com's Nano Banana models via their REST API.
 
 ## Configuration
 
-Set these environment variables (or ask user for values):
-
 ```bash
-APIPUDDING_API_KEY=sk-xxxx   # Required - user's API key
-APIPUDDING_API_URL=https://new.apipudding.com/v1  # Optional, default shown
+APIPUDDING_API_KEY=sk-xxxx   # Required
+APIPUDDING_API_URL=https://new.apipudding.com/v1
 ```
 
-**Ask the user for their API key if not set.**
+## Image Size & Aspect Ratio
 
-## API Usage
+**默认比例：竖版 9:16**（手机屏幕比例，适合微信公众号）
+
+如需其他比例：
+- 横版风景比例：`16:9`
+- 方版：`1:1`
+
+在 prompt 中指定，如：`vertical infographic, 9:16 portrait layout`
+
+## API 调用（防重复扣费）
+
+### ⚠️ 重要：避免重复扣费
+
+当 API 超时时（curl 返回 exit code 28/35/56），**服务器可能已经在处理**，此时立即重试会导致重复扣费。
+
+**正确做法：**
+1. 超时后等待 **至少 30 秒** 再重试
+2. 连续超时不要连续重试超过 2 次
+3. 每次生成间隔至少 10 秒
+
+### 标准调用流程
 
 ```bash
-curl -s -X POST "$APIPUDDING_API_URL/messages" \
-  -H "Authorization: Bearer $APIPUDDING_API_KEY" \
+# 1. 设置变量
+API_KEY="sk-tJJ1dnARh2GtQFmZmA9s5dAI9VqwIX8Cz3rlv8TqFeuWVfvY"
+API_URL="https://new.apipudding.com/v1"
+
+# 2. 生成图片（600秒超时）
+curl -s --max-time 600 -X POST "$API_URL/messages" \
+  -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
+  -H "anthropic-version: 2023-06-01" \
   -d '{
     "model": "[官逆C]Nano banana pro(大香蕉)",
-    "max_tokens": 4096,
-    "messages": [{"role": "user", "content": "YOUR PROMPT HERE"}]
-  }'
+    "max_tokens": 8192,
+    "messages": [{"role": "user", "content": "YOUR PROMPT"}]
+  }' > /tmp/image_response.json
+
+# 3. 检查是否成功
+if [ $? -eq 0 ] && [ -s /tmp/image_response.json ]; then
+  echo "SUCCESS"
+else
+  echo "FAILED - wait 30s before retry"
+  sleep 30
+fi
 ```
 
-## Available Models
-
-| Model ID | Description |
-|---|---|
-| `[官逆C]Nano banana pro(大香蕉)` | Best quality, recommended for infographics |
-| `[官逆C]Nano banana pro-2k` | 2K quality |
-| `[官逆C]Nano banana pro-4k` | 4K high quality |
-| `[官逆C]Nano banana 2` | Standard |
-| `[官逆C]Nano banana(小香蕉)` | Fast, good for drafts |
-| `[官逆E]Nano banana pro` | Alternative (E-tier credits) |
-| `[官逆E]Nano banana pro-4k` | High quality (E-tier credits) |
-
-**Default model**: `[官逆C]Nano banana pro(大香蕉)`
-
-## Response Parsing
-
-The API returns a JSON response. The image is embedded as base64 in a text block:
+### 超时处理
 
 ```bash
-# Extract and save the generated image
-node -e "
-const chunks = [];
-process.stdin.on('data', d => chunks.push(d));
-process.stdin.on('end', () => {
-  const data = JSON.parse(Buffer.concat(chunks).toString());
-  const text = data.content.find(c => c.type === 'text');
-  if (!text) { console.error('No text content found'); process.exit(1); }
-  const match = text.text.match(/data:image\/png;base64,([A-Za-z0-9+\/=]+)/);
-  if (!match) { console.error('No base64 image found'); process.exit(1); }
-  require('fs').writeFileSync('/Users/mac/Desktop/apipudding_output.png', Buffer.from(match[1], 'base64'));
-  console.log('Image saved!');
-});
-"
+# 超时退出码：28 (curl timeout), 35 (SSL error), 56 (recv error)
+# 这些都可能是服务器已经在处理，请求已扣费
+
+# 不要立即重试！
+sleep 30
+
+# 重试时使用不同的保存文件名，避免覆盖未处理完的响应
 ```
 
-Full example (save to user's Desktop):
+## 解析返回图片
+
+```python
+import re, base64, json
+
+with open('/tmp/image_response.json') as f:
+    data = json.load(f)
+
+text = data['content'][0]['text']
+match = re.search(r'data:image/(\w+);base64,([A-Za-z0-9+/=]+)', text)
+if match:
+    img_data = base64.b64decode(match.group(2))
+    with open('/tmp/output.png', 'wb') as f:
+        f.write(img_data)
+    print(f'Saved: {len(img_data)} bytes')
+```
+
+## 上传到图床
 
 ```bash
-PROMPT="a clean modern infographic showing global smartphone market share 2024 with pie chart, percentage labels, company logos represented by icons, professional blue and white color scheme, landscape layout"
-
-RESPONSE=$(curl -s -X POST "$APIPUDDING_API_URL/messages" \
-  -H "Authorization: Bearer $APIPUDDING_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d "{\"model\": \"[官逆C]Nano banana pro(大香蕉)\", \"max_tokens\": 4096, \"messages\": [{\"role\": \"user\", \"content\": \"$PROMPT\"}]}")
-
-echo "$RESPONSE" | node -e "
-const chunks = [];
-process.stdin.on('data', d => chunks.push(d));
-process.stdin.on('end', () => {
-  const data = JSON.parse(Buffer.concat(chunks).toString());
-  const text = data.content.find(c => c.type === 'text');
-  if (!text) { console.error('No text content found'); return; }
-  const match = text.text.match(/data:image\/png;base64,([A-Za-z0-9+\/=]+)/);
-  if (!match) { console.error('No base64 image found'); return; }
-  require('fs').writeFileSync('/Users/mac/Desktop/apipudding_output.png', Buffer.from(match[1], 'base64'));
-  console.log('Image saved to /Users/mac/Desktop/apipudding_output.png');
-});
-"
+curl -s -X POST "https://imageproxy.zhongzhuan.chat/api/upload" \
+  -F "file=@/tmp/output.png"
 ```
 
-## Infographic Prompt Tips
+## Prompt 模板
 
-For best results, include these elements in your prompt:
-
-1. **Type**: "infographic", "chart", "diagram", "poster", etc.
-2. **Content**: specific data, labels, text to include
-3. **Style**: "modern", "minimalist", "corporate", "playful", "cartoon"
-4. **Colors**: specific palette or "blue and white" etc.
-5. **Layout**: "landscape", "portrait", "square"
-6. **Format details**: "with labels", "numbered steps", "icons for each item"
-
-### Example Infographic Prompts
-
-**Process/Steps infographic:**
 ```
-a clean infographic showing 5 steps of how photosynthesis works,
-numbered circles with icons for each step,
-light → water absorption → root uptake → leaf conversion → oxygen release,
-modern scientific style, green and blue color palette, landscape layout
+draw a [类型] card: title [标题], subtitle [副标题], hand-drawn illustration style, minimalist design, 9:16 portrait layout, Chinese content
 ```
 
-**Comparison infographic:**
+### 示例
+
+**知识卡片：**
 ```
-a side-by-side comparison infographic: working from home vs office,
-two columns with icons, pros and cons list for each,
-professional corporate style, blue and orange color coding,
-landscape A4 layout
+draw a knowledge card: title 知识变现四步法, subtitle 做事→记录→分享→变现, hand-drawn illustration style, minimalist design, 9:16 portrait layout, Chinese content
 ```
 
-**Data/Statistics infographic:**
+**信息图：**
 ```
-modern infographic showing world population data by continent,
-bar chart with labeled values, pie chart inset,
-flags and icons for each continent,
-clean white background with blue accent colors, landscape format
+vertical infographic, 9:16 portrait layout, modern minimalist design, hand-drawn style, Chinese text, clean white background with accent colors
 ```
 
-**Timeline infographic:**
-```
-horizontal timeline infographic showing 8 major historical inventions,
-dates below each milestone, illustrated icons above,
-classic blue and cream color scheme, vintage style, wide format
-```
+## 可用模型
 
-**List infographic:**
-```
-vertical infographic listing 10 tips for better sleep hygiene,
-numbered list with moon/sleep icons, calming purple and dark blue colors,
-clean modern design, portrait orientation
-```
+| 模型 | 质量 | 推荐用途 |
+|------|------|---------|
+| `[官逆C]Nano banana pro(大香蕉)` | 最佳 | 知识卡片、信息图 |
+| `[官逆C]Nano banana pro-2k` | 2K | 高清需求 |
+| `[官逆C]Nano banana pro-4k` | 4K | 最高质量 |
+| `[官逆C]Nano banana(小香蕉)` | 标准 | 快速草稿 |
 
-## Save Location
+## 错误处理
 
-Always save to the user's Desktop:
-```
-/Users/mac/Desktop/apipudding_output.png
-```
+| 错误 | 原因 | 处理 |
+|------|------|------|
+| 401 | API key 无效 | 检查 key |
+| 403 | 余额不足 | 充值 |
+| 420/429 | 限流 | 等待后重试 |
+| 520 | 服务器错误 | 等待 30s 重试 |
+| 超时 (28/35/56) | 处理中 | **等待 30s**，不要立即重试 |
 
-Use a descriptive filename when the user specifies one (e.g., `climate_change.png`, `quarterly_report.png`).
+## 保存位置
 
-## Error Handling
-
-- **401 Unauthorized**: Check API key is valid
-- **422 Unprocessable Entity**: Check prompt content, may violate policy
-- **Timeout**: Increase `max_tokens` or simplify prompt
-- **No base64 found**: The model may have returned text-only response — try adjusting the prompt to be more visual/image-focused
-
-## Models List (for reference)
-
-To list all available models:
-```bash
-curl -s "$APIPUDDING_API_URL/models" \
-  -H "Authorization: Bearer $APIPUDDING_API_KEY"
-```
+- 临时文件：`/tmp/apipudding_*.png`
+- 上传后返回图床 URL
